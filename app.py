@@ -102,37 +102,12 @@ def style_excel_workbook(writer, df_master):
                     "week 3",
                     "week 4",
                     "Total Shortages Vol",
-                    "Collected Volume",
                 ]:
                     cell.number_format = "#,##0.0"
-                elif col_name in [
-                    "Shortage Amount",
-                    "Gross Earning",
-                    "Other Deductions",
-                    "Total Book Dr",
-                    "Net Earning",
-                ]:
+                elif col_name in ["Shortage Amount"]:
                     cell.number_format = "KSh #,##0.00"
 
-    # 2. Style Net Earnings Analysis Sheet
-    if "Net Earnings Analysis" in writer.sheets:
-        ws_earnings = writer.sheets["Net Earnings Analysis"]
-        for row in range(1, ws_earnings.max_row + 1):
-            is_last_row = row == ws_earnings.max_row
-            for col in range(1, ws_earnings.max_column + 1):
-                cell = ws_earnings.cell(row=row, column=col)
-                if row == 1:
-                    cell.fill = header_fill
-                    cell.font = header_font
-                    cell.alignment = Alignment(horizontal="center", vertical="center")
-                elif is_last_row:
-                    cell.fill = total_fill
-                    cell.font = bold_font
-
-                if col in [3, 7]:  # Net Earning columns
-                    cell.number_format = "KSh #,##0.00"
-
-    # 3. Style Daily sheets & Safely auto-adjust column widths
+    # 2. Style Daily sheets & Safely auto-adjust column widths
     for sheetname in writer.sheets:
         ws_curr = writer.sheets[sheetname]
         if "Daily" in sheetname:
@@ -156,7 +131,7 @@ def style_excel_workbook(writer, df_master):
 
 
 # --- UI CONTROLS ---
-col1, col2, col3 = st.columns([1, 1, 1])
+col1, col2 = st.columns([1, 1])
 
 with col1:
     codes_file = st.file_uploader(
@@ -184,17 +159,6 @@ with col2:
         "Shortage Rate per Unit (KSh):", value=60.0, step=1.0
     )
 
-with col3:
-    st.markdown("### 💰 Step 5: Earnings & Extra Deductions")
-    monthly_collected_file = st.file_uploader(
-        "📄 Upload Monthly Collected Totals File (Optional)",
-        type=["xlsx", "xls"],
-        key="collected",
-    )
-    earning_rate = st.number_input(
-        "Gross Earning Rate Multiplier (KSh):", value=70.0, step=1.0
-    )
-
 active_route_mapping = {}
 
 if codes_file is not None:
@@ -205,96 +169,6 @@ if codes_file is not None:
         st.error(f"⚠️ Error reading Route Codes file: {e}")
 else:
     st.info("📌 Please upload your Route Codes file in Step 1 to begin.")
-
-# Deductions Management Section
-st.markdown("---")
-st.subheader("➕ Custom Route Deductions Management")
-
-if "other_deductions" not in st.session_state:
-    st.session_state.other_deductions = {}
-
-ded_tab1, ded_tab2 = st.tabs(["Manual Deduction Input", "Bulk Deductions File Upload"])
-
-with ded_tab1:
-    if active_route_mapping:
-        route_list = sorted(list(active_route_mapping.keys()))
-        ded_col1, ded_col2, ded_col3 = st.columns([2, 2, 1])
-
-        with ded_col1:
-            route_to_deduct = st.selectbox("Select Route for Custom Deduction:", route_list)
-        with ded_col2:
-            ded_amount = st.number_input("Deduction Amount (KSh):", min_value=0.0, step=100.0)
-        with ded_col3:
-            st.write(" ")
-            st.write(" ")
-            if st.button("Add Deduction"):
-                if route_to_deduct:
-                    st.session_state.other_deductions[route_to_deduct] = round(
-                        st.session_state.other_deductions.get(route_to_deduct, 0.0) + ded_amount, 2
-                    )
-                    st.success(f"Added KSh {ded_amount:,.2f} deduction to {route_to_deduct}")
-
-with ded_tab2:
-    ded_file = st.file_uploader("Upload Bulk Deductions (CSV/Excel with 'Route' and 'Deduction' columns):", type=["csv", "xlsx"])
-    if ded_file is not None:
-        try:
-            df_ded_in = pd.read_csv(ded_file) if ded_file.name.endswith(".csv") else pd.read_excel(ded_file)
-            
-            # Dynamically locate header row containing 'ROUTE'
-            start_row = 0
-            r_col_idx = None
-            v_col_idx = None
-            
-            for idx, row in df_ded_in.iterrows():
-                row_str = [clean_str(val) for val in row.values if pd.notna(val)]
-                if any("ROUTE" in s for s in row_str):
-                    start_row = idx + 1
-                    for col_i, val in enumerate(row.values):
-                        val_s = clean_str(val)
-                        if "ROUTE" in val_s:
-                            r_col_idx = col_i
-                        elif "DEDUCT" in val_s or "AMOUNT" in val_s:
-                            v_col_idx = col_i
-                    break
-            
-            # Fallback if headers are in standard columns
-            if r_col_idx is None:
-                for c_idx, col in enumerate(df_ded_in.columns):
-                    if "ROUTE" in clean_str(col):
-                        r_col_idx = c_idx
-                    elif "DEDUCT" in clean_str(col) or "AMOUNT" in clean_str(col):
-                        v_col_idx = c_idx
-
-            r_col_idx = r_col_idx if r_col_idx is not None else 1
-            v_col_idx = v_col_idx if v_col_idx is not None else 2
-
-            r_col = df_ded_in.columns[r_col_idx]
-            v_col = df_ded_in.columns[v_col_idx]
-
-            df_ded_clean = df_ded_in.iloc[start_row:] if start_row > 0 else df_ded_in
-
-            loaded_count = 0
-            for _, r_item in df_ded_clean.iterrows():
-                r_c = clean_str(r_item[r_col])
-                v_c = pd.to_numeric(r_item[v_col], errors="coerce")
-                if r_c and pd.notna(v_c) and r_c not in ["ROUTE", "NAN", "", "NONE"]:
-                    st.session_state.other_deductions[r_c] = round(float(v_c), 2)
-                    loaded_count += 1
-                    
-            st.success(f"Successfully loaded {loaded_count} bulk deductions!")
-        except Exception as e:
-            st.error(f"Error parsing deductions file: {e}")
-
-if st.session_state.other_deductions:
-    with st.expander("View Active Custom Deductions"):
-        ded_df = pd.DataFrame(
-            list(st.session_state.other_deductions.items()),
-            columns=["Route", "Other Deductions (KSh)"],
-        )
-        st.dataframe(ded_df, use_container_width=True)
-        if st.button("Clear All Deductions"):
-            st.session_state.other_deductions = {}
-            st.rerun()
 
 st.markdown("---")
 
@@ -374,55 +248,12 @@ if daily_file is not None:
                 ignore_index=True,
             )
 
-            # 3. Parse Monthly Collected Totals (Robust Dynamic Header Parser)
-            collected_dict = {}
-            if monthly_collected_file is not None:
-                df_coll_raw = pd.read_excel(monthly_collected_file)
-                
-                start_row = 0
-                r_col_idx = None
-                v_col_idx = None
-                
-                for idx, row in df_coll_raw.iterrows():
-                    row_str = [clean_str(val) for val in row.values if pd.notna(val)]
-                    if any("ROUTE" in s for s in row_str):
-                        start_row = idx + 1
-                        for col_i, val in enumerate(row.values):
-                            val_s = clean_str(val)
-                            if "ROUTE" in val_s:
-                                r_col_idx = col_i
-                            elif "TOTAL" in val_s or "VOLUME" in val_s or "AMOUNT" in val_s:
-                                v_col_idx = col_i
-                        break
-                
-                if r_col_idx is None:
-                    for c_idx, col in enumerate(df_coll_raw.columns):
-                        if "ROUTE" in clean_str(col):
-                            r_col_idx = c_idx
-                        elif "TOTAL" in clean_str(col) or "VOL" in clean_str(col):
-                            v_col_idx = c_idx
-
-                r_col_idx = r_col_idx if r_col_idx is not None else 1
-                v_col_idx = v_col_idx if v_col_idx is not None else 2
-
-                r_col = df_coll_raw.columns[r_col_idx]
-                v_col = df_coll_raw.columns[v_col_idx]
-
-                df_coll_clean = df_coll_raw.iloc[start_row:] if start_row > 0 else df_coll_raw
-
-                for _, row in df_coll_clean.iterrows():
-                    r_val = clean_str(row[r_col])
-                    if r_val and r_val not in ["ROUTE", "NAN", "", "NONE"]:
-                        val_num = pd.to_numeric(row[v_col], errors="coerce")
-                        if pd.notna(val_num):
-                            collected_dict[r_val] = round(float(val_num), 2)
-
-            # 4. Process Master Summary safely
+            # 3. Process Master Summary safely
             existing_sheets = {}
             if master_file is not None:
                 xls_master = pd.ExcelFile(master_file)
                 for s in xls_master.sheet_names:
-                    if s not in ["Monthly Summary", "Net Earnings Analysis"]:
+                    if s != "Monthly Summary":
                         existing_sheets[s] = pd.read_excel(xls_master, sheet_name=s)
                 df_master = pd.read_excel(xls_master, sheet_name="Monthly Summary") if "Monthly Summary" in xls_master.sheet_names else pd.read_excel(xls_master, sheet_name=0)
             else:
@@ -461,7 +292,6 @@ if daily_file is not None:
                 list(
                     set(df_master["Route_Clean"] if "Route_Clean" in df_master else [])
                     .union(set(weekly_totals.keys()))
-                    .union(set(collected_dict.keys()))
                 )
             )
             master_dict = df_master.set_index("Route_Clean").to_dict("index") if not df_master.empty else {}
@@ -480,140 +310,68 @@ if daily_file is not None:
                     for w in ["week 1", "week 2", "week 3", "week 4"]
                 ]), 2)
                 shortage_amt = round(total_shortages_vol * shortage_rate, 2)
-
-                collected_vol = round(collected_dict.get(r, 0.0), 2)
-                gross_earning = round(collected_vol * earning_rate, 2)
-
-                other_ded = round(float(st.session_state.other_deductions.get(r, 0.0)), 2)
-                total_book_dr = round(shortage_amt + other_ded, 2)
-                net_earning = round(gross_earning - total_book_dr, 2)
-
                 code = active_route_mapping.get(r, "T00")
 
                 row_data["Route"] = row_data.get("Route", r)
+                row_data["Code"] = code
                 row_data["Total Shortages Vol"] = total_shortages_vol
                 row_data["Shortage Amount"] = shortage_amt
-                row_data["Collected Volume"] = collected_vol
-                row_data["Gross Earning"] = gross_earning
-                row_data["Other Deductions"] = other_ded
-                row_data["Total Book Dr"] = total_book_dr
-                row_data["Net Earning"] = net_earning
-                row_data["Code"] = code
                 updated_rows.append(row_data)
 
             master_cols = [
                 "Route",
+                "Code",
                 "week 1",
                 "week 2",
                 "week 3",
                 "week 4",
                 "Total Shortages Vol",
                 "Shortage Amount",
-                "Collected Volume",
-                "Gross Earning",
-                "Other Deductions",
-                "Total Book Dr",
-                "Net Earning",
-                "Code",
             ]
             df_updated_master = pd.DataFrame(updated_rows)[master_cols]
 
-            # 5. Build Final Totals
+            # 4. Build Final Totals
             total_row = {
                 "Route": "SUM TOTAL",
+                "Code": "",
                 "week 1": round(df_updated_master["week 1"].sum(), 2),
                 "week 2": round(df_updated_master["week 2"].sum(), 2),
                 "week 3": round(df_updated_master["week 3"].sum(), 2),
                 "week 4": round(df_updated_master["week 4"].sum(), 2),
                 "Total Shortages Vol": round(df_updated_master["Total Shortages Vol"].sum(), 2),
                 "Shortage Amount": round(df_updated_master["Shortage Amount"].sum(), 2),
-                "Collected Volume": round(df_updated_master["Collected Volume"].sum(), 2),
-                "Gross Earning": round(df_updated_master["Gross Earning"].sum(), 2),
-                "Other Deductions": round(df_updated_master["Other Deductions"].sum(), 2),
-                "Total Book Dr": round(df_updated_master["Total Book Dr"].sum(), 2),
-                "Net Earning": round(df_updated_master["Net Earning"].sum(), 2),
-                "Code": "",
             }
             df_final_master = pd.concat(
                 [df_updated_master, pd.DataFrame([total_row])],
                 ignore_index=True,
             )
 
-            # 6. Build Properly Aligned Side-By-Side Positive vs. Negative Sheet
-            df_pos_earnings = df_updated_master[df_updated_master["Net Earning"] >= 0][
-                ["Route", "Code", "Net Earning"]
-            ].reset_index(drop=True)
-
-            df_neg_earnings = df_updated_master[df_updated_master["Net Earning"] < 0][
-                ["Route", "Code", "Net Earning"]
-            ].reset_index(drop=True)
-
-            pos_tot = round(df_pos_earnings["Net Earning"].sum(), 2)
-            neg_tot = round(df_neg_earnings["Net Earning"].sum(), 2)
-
-            max_len = max(len(df_pos_earnings), len(df_neg_earnings), 1)
-
-            df_pos_padded = df_pos_earnings.reindex(range(max_len)).fillna("")
-            df_neg_padded = df_neg_earnings.reindex(range(max_len)).fillna("")
-
-            df_net_earnings_sheet = pd.DataFrame({
-                "Positive Route": list(df_pos_padded["Route"]) + ["TOTAL POSITIVE"],
-                "Positive Code": list(df_pos_padded["Code"]) + [""],
-                "Positive Net Earning": list(df_pos_padded["Net Earning"]) + [pos_tot],
-                " ": [""] * (max_len + 1),
-                "Negative Route": list(df_neg_padded["Route"]) + ["TOTAL NEGATIVE"],
-                "Negative Code": list(df_neg_padded["Code"]) + [""],
-                "Negative Net Earning": list(df_neg_padded["Net Earning"]) + [neg_tot],
-            })
-
             daily_sheet_name = f"{selected_week.capitalize()} Daily"
 
             st.success(f"Successfully processed **{selected_week}**!")
 
             # Executive Summary Metrics
-            m1, m2, m3, m4 = st.columns(4)
-            m1.metric("Gross Earnings", f"KSh {df_updated_master['Gross Earning'].sum():,.2f}")
-            m2.metric("Shortages Amount", f"KSh {df_updated_master['Shortage Amount'].sum():,.2f}")
-            m3.metric("Total Book Dr (Deductions)", f"KSh {df_updated_master['Total Book Dr'].sum():,.2f}")
-            m4.metric("Net Earnings", f"KSh {df_updated_master['Net Earning'].sum():,.2f}")
+            m1, m2 = st.columns(2)
+            m1.metric("Total Shortages Volume", f"{df_updated_master['Total Shortages Vol'].sum():,.1f}")
+            m2.metric("Total Shortages Amount", f"KSh {df_updated_master['Shortage Amount'].sum():,.2f}")
 
-            tab1, tab2, tab3 = st.tabs([
+            tab1, tab2 = st.tabs([
                 "📊 Cumulative Monthly Summary",
                 f"📅 {selected_week.capitalize()} Daily Breakdown",
-                "📉 Net Earnings Analysis (Positive / Negative)",
             ])
             with tab1:
                 st.dataframe(df_final_master, use_container_width=True)
             with tab2:
                 st.dataframe(df_daily_grid_final, use_container_width=True)
-            with tab3:
-                c1, c2 = st.columns(2)
-                with c1:
-                    st.markdown("#### 🟢 Routes with Positive Net Earnings")
-                    st.dataframe(
-                        pd.concat([df_pos_earnings, pd.DataFrame([{
-                            "Route": "TOTAL POSITIVE", "Code": "", "Net Earning": pos_tot
-                        }])], ignore_index=True),
-                        use_container_width=True
-                    )
-                with c2:
-                    st.markdown("#### 🔴 Routes with Negative Net Earnings")
-                    st.dataframe(
-                        pd.concat([df_neg_earnings, pd.DataFrame([{
-                            "Route": "TOTAL NEGATIVE", "Code": "", "Net Earning": neg_tot
-                        }])], ignore_index=True),
-                        use_container_width=True
-                    )
 
-            # 7. Write to Excel Output Safely
+            # 5. Write to Excel Output Safely
             output = io.BytesIO()
             with pd.ExcelWriter(output, engine="openpyxl") as writer:
                 df_final_master.to_excel(writer, sheet_name="Monthly Summary", index=False)
-                df_net_earnings_sheet.to_excel(writer, sheet_name="Net Earnings Analysis", index=False)
                 df_daily_grid_final.to_excel(writer, sheet_name=daily_sheet_name, index=False)
 
                 for s_name, s_df in existing_sheets.items():
-                    if s_name not in ["Monthly Summary", "Net Earnings Analysis", daily_sheet_name]:
+                    if s_name not in ["Monthly Summary", daily_sheet_name]:
                         s_df.to_excel(writer, sheet_name=s_name, index=False)
 
                 style_excel_workbook(writer, df_final_master)
