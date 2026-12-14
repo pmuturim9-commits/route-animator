@@ -17,54 +17,82 @@ def clean_str(val):
     return cleaned
 
 
-def parse_custom_codes_file(uploaded_file):
-    """Dynamically parses route-to-code mapping sheets."""
+def clean_page_val(val):
+    """Format page numbers cleanly (e.g., 12.0 -> '12', keeping alphanumeric pages intact)."""
+    if pd.isna(val):
+        return ""
+    if isinstance(val, float) and val.is_integer():
+        return str(int(val))
+    s = str(val).strip()
+    if s.endswith(".0") and s[:-2].isdigit():
+        return s[:-2]
+    return s
+
+
+def parse_mapping_file(uploaded_file, target_keywords=("CODE",), is_page=False):
+    """Dynamically parses route-to-code or route-to-page mapping sheets."""
     df_raw = pd.read_excel(uploaded_file)
 
     start_row = 0
-    code_col_idx = 0
+    val_col_idx = 0
     route_col_idx = 1
     found_header = False
 
     for idx, row in df_raw.iterrows():
         row_str = [clean_str(val) for val in row.values if pd.notna(val)]
-        if any("CODE" in s for s in row_str) or any("ROUTE" in s for s in row_str):
+        if any(any(kw in s for kw in target_keywords) for s in row_str) or any(
+            "ROUTE" in s for s in row_str
+        ):
             start_row = idx + 1
             found_header = True
             for col_i, val in enumerate(row.values):
                 val_s = clean_str(val)
-                if "CODE" in val_s:
-                    code_col_idx = col_i
+                if any(kw in val_s for kw in target_keywords):
+                    val_col_idx = col_i
                 elif "ROUTE" in val_s:
                     route_col_idx = col_i
             break
 
     if not found_header:
-        code_col_idx = 0
+        val_col_idx = 0
         route_col_idx = 1 if len(df_raw.columns) > 1 else 0
         start_row = 0
 
-    custom_mapping = {}
+    mapping = {}
+    ignored_headers = {
+        "CODE",
+        "T-CODE",
+        "TCODE",
+        "PAGE",
+        "PAGE NO",
+        "PAGE NUMBER",
+        "PG",
+        "NAN",
+        "",
+    }
+
     for idx in range(start_row, len(df_raw)):
-        if idx >= len(df_raw):
-            break
-        code_val = df_raw.iloc[idx, code_col_idx] if code_col_idx < len(df_raw.columns) else ""
-        route_val = df_raw.iloc[idx, route_col_idx] if route_col_idx < len(df_raw.columns) else ""
+        mapped_val = (
+            df_raw.iloc[idx, val_col_idx] if val_col_idx < len(df_raw.columns) else ""
+        )
+        route_val = (
+            df_raw.iloc[idx, route_col_idx]
+            if route_col_idx < len(df_raw.columns)
+            else ""
+        )
 
-        if pd.notna(route_val) and pd.notna(code_val):
+        if pd.notna(route_val) and pd.notna(mapped_val):
             r_str = clean_str(route_val)
-            c_str = clean_str(code_val)
+            v_str = (
+                clean_page_val(mapped_val) if is_page else clean_str(mapped_val)
+            )
 
-            if r_str not in [
-                "ROUTE",
-                "ROUTE NAME",
-                "NAN",
-                "",
-                "NONE",
-            ] and c_str not in ["CODE", "T-CODE", "TCODE", "NAN", ""]:
-                custom_mapping[r_str] = c_str
+            if r_str not in ["ROUTE", "ROUTE NAME", "NAN", "", "NONE"] and (
+                v_str.upper() not in ignored_headers
+            ):
+                mapping[r_str] = v_str
 
-    return custom_mapping
+    return mapping
 
 
 def style_excel_workbook(writer, df_master):
@@ -77,6 +105,7 @@ def style_excel_workbook(writer, df_master):
         start_color="FEF08A", end_color="FEF08A", fill_type="solid"
     )
     bold_font = Font(name="Calibri", size=11, bold=True)
+    center_align = Alignment(horizontal="center", vertical="center")
 
     # 1. Style Monthly Summary
     if "Monthly Summary" in writer.sheets:
@@ -85,7 +114,7 @@ def style_excel_workbook(writer, df_master):
             cell = ws_master.cell(row=1, column=col_idx)
             cell.fill = header_fill
             cell.font = header_font
-            cell.alignment = Alignment(horizontal="center", vertical="center")
+            cell.alignment = center_align
 
         for row_idx in range(2, len(df_master) + 2):
             is_total_row = row_idx == len(df_master) + 1
@@ -96,7 +125,9 @@ def style_excel_workbook(writer, df_master):
                     cell.font = bold_font
 
                 col_name = df_master.columns[col_idx - 1]
-                if col_name in [
+                if col_name in ["Code", "Page"]:
+                    cell.alignment = center_align
+                elif col_name in [
                     "week 1",
                     "week 2",
                     "week 3",
@@ -118,6 +149,9 @@ def style_excel_workbook(writer, df_master):
                 ws_curr.cell(row=max_r, column=c).font = bold_font
             for r in range(1, max_r + 1):
                 ws_curr.cell(row=r, column=max_c).font = bold_font
+                if r > 1:
+                    ws_curr.cell(row=r, column=2).alignment = center_align  # Code
+                    ws_curr.cell(row=r, column=3).alignment = center_align  # Page
 
         for col in ws_curr.columns:
             max_len = 0
@@ -135,9 +169,14 @@ col1, col2 = st.columns([1, 1])
 
 with col1:
     codes_file = st.file_uploader(
-        "🏷️ Step 1: Upload Route Codes Sheet (Required)",
+        "🏷️ Step 1a: Upload Route Codes Sheet (Required)",
         type=["xlsx", "xls"],
         key="codes",
+    )
+    pages_file = st.file_uploader(
+        "📖 Step 1b: Upload Route Page Numbers Sheet (Optional)",
+        type=["xlsx", "xls"],
+        key="pages",
     )
     master_file = st.file_uploader(
         "📁 Step 2: Upload Existing Master File (Optional)",
@@ -160,21 +199,33 @@ with col2:
     )
 
 active_route_mapping = {}
+active_page_mapping = {}
 
 if codes_file is not None:
     try:
-        active_route_mapping = parse_custom_codes_file(codes_file)
+        active_route_mapping = parse_mapping_file(
+            codes_file, target_keywords=("CODE",), is_page=False
+        )
         st.success(f"✅ Loaded {len(active_route_mapping)} route codes!")
     except Exception as e:
         st.error(f"⚠️ Error reading Route Codes file: {e}")
 else:
-    st.info("📌 Please upload your Route Codes file in Step 1 to begin.")
+    st.info("📌 Please upload your Route Codes file in Step 1a to begin.")
+
+if pages_file is not None:
+    try:
+        active_page_mapping = parse_mapping_file(
+            pages_file, target_keywords=("PAGE", "PG"), is_page=True
+        )
+        st.success(f"✅ Loaded {len(active_page_mapping)} route page numbers!")
+    except Exception as e:
+        st.error(f"⚠️ Error reading Page Numbers file: {e}")
 
 st.markdown("---")
 
 if daily_file is not None:
     if not active_route_mapping:
-        st.error("❌ You must upload a Route Codes file in Step 1 before processing!")
+        st.error("❌ You must upload a Route Codes file in Step 1a before processing!")
     elif st.button("🚀 Process & Update Master Workbook", type="primary"):
         try:
             # 1. Parse Daily File
@@ -201,24 +252,55 @@ if daily_file is not None:
 
             route_records = {}
             unmapped_routes = set()
+            unmapped_pages = set()
+
             for day_label, route_col, val_col in day_cols_info:
                 for r in range(start_row, len(df_raw)):
-                    r_name = df_raw.iloc[r, route_col] if route_col < len(df_raw.columns) else None
-                    r_var = df_raw.iloc[r, val_col] if val_col < len(df_raw.columns) else None
-                    if pd.notna(r_name) and clean_str(r_name) not in ["", "0", "ROUTE", "NAN"]:
+                    r_name = (
+                        df_raw.iloc[r, route_col]
+                        if route_col < len(df_raw.columns)
+                        else None
+                    )
+                    r_var = (
+                        df_raw.iloc[r, val_col]
+                        if val_col < len(df_raw.columns)
+                        else None
+                    )
+                    if pd.notna(r_name) and clean_str(r_name) not in [
+                        "",
+                        "0",
+                        "ROUTE",
+                        "NAN",
+                    ]:
                         r_clean = clean_str(r_name)
                         if r_clean not in active_route_mapping:
                             unmapped_routes.add(r_clean)
+                        if active_page_mapping and r_clean not in active_page_mapping:
+                            unmapped_pages.add(r_clean)
                         if r_clean not in route_records:
                             route_records[r_clean] = {}
-                        v_num = pd.to_numeric(r_var, errors="coerce") if pd.notna(r_var) else 0.0
-                        route_records[r_clean][day_label] = float(v_num) if pd.notna(v_num) else 0.0
+                        v_num = (
+                            pd.to_numeric(r_var, errors="coerce")
+                            if pd.notna(r_var)
+                            else 0.0
+                        )
+                        route_records[r_clean][day_label] = (
+                            float(v_num) if pd.notna(v_num) else 0.0
+                        )
 
             if unmapped_routes:
-                st.warning(f"⚠️ Unmapped Routes Detected: {', '.join(unmapped_routes)}. Default code 'T00' assigned.")
+                st.warning(
+                    f"⚠️ Unmapped Route Codes: {', '.join(sorted(unmapped_routes))}. Default code 'T00' assigned."
+                )
+            if unmapped_pages:
+                st.warning(
+                    f"⚠️ Unmapped Page Numbers: {', '.join(sorted(unmapped_pages))}. Left blank."
+                )
 
             # 2. Build Daily Grid
-            df_daily_grid = pd.DataFrame.from_dict(route_records, orient="index").fillna(0.0)
+            df_daily_grid = pd.DataFrame.from_dict(
+                route_records, orient="index"
+            ).fillna(0.0)
             df_daily_grid.index.name = "Route"
             df_daily_grid = df_daily_grid.reset_index()
 
@@ -226,20 +308,28 @@ if daily_file is not None:
                 [c for c in df_daily_grid.columns if c != "Route"],
                 key=lambda x: int(x.replace("Day ", "")),
             )
-            df_daily_grid = df_daily_grid[["Route"] + day_cols_sorted].sort_values("Route")
+            df_daily_grid = df_daily_grid[["Route"] + day_cols_sorted].sort_values(
+                "Route"
+            )
             weekly_totals = (
-                df_daily_grid.set_index("Route")[day_cols_sorted].sum(axis=1).round(2).to_dict()
+                df_daily_grid.set_index("Route")[day_cols_sorted]
+                .sum(axis=1)
+                .round(2)
+                .to_dict()
             )
 
             df_daily_grid["Code"] = df_daily_grid["Route"].apply(
                 lambda x: active_route_mapping.get(clean_str(x), "T00")
             )
+            df_daily_grid["Page"] = df_daily_grid["Route"].apply(
+                lambda x: active_page_mapping.get(clean_str(x), "")
+            )
             df_daily_grid["Total"] = df_daily_grid[day_cols_sorted].sum(axis=1).round(2)
 
-            final_daily_cols = ["Route", "Code"] + day_cols_sorted + ["Total"]
+            final_daily_cols = ["Route", "Code", "Page"] + day_cols_sorted + ["Total"]
             df_daily_grid = df_daily_grid[final_daily_cols]
 
-            daily_totals_row = {"Route": "SUM TOTAL", "Code": ""}
+            daily_totals_row = {"Route": "SUM TOTAL", "Code": "", "Page": ""}
             for col in day_cols_sorted + ["Total"]:
                 daily_totals_row[col] = round(float(df_daily_grid[col].sum()), 2)
 
@@ -255,10 +345,14 @@ if daily_file is not None:
                 for s in xls_master.sheet_names:
                     if s != "Monthly Summary":
                         existing_sheets[s] = pd.read_excel(xls_master, sheet_name=s)
-                df_master = pd.read_excel(xls_master, sheet_name="Monthly Summary") if "Monthly Summary" in xls_master.sheet_names else pd.read_excel(xls_master, sheet_name=0)
+                df_master = (
+                    pd.read_excel(xls_master, sheet_name="Monthly Summary")
+                    if "Monthly Summary" in xls_master.sheet_names
+                    else pd.read_excel(xls_master, sheet_name=0)
+                )
             else:
                 df_master = pd.DataFrame(
-                    columns=["Route", "week 1", "week 2", "week 3", "week 4"]
+                    columns=["Route", "Page", "week 1", "week 2", "week 3", "week 4"]
                 )
 
             if "Route" in df_master.columns and len(df_master) > 0:
@@ -268,52 +362,83 @@ if daily_file is not None:
 
             if "Route" in df_master.columns:
                 df_master = df_master[
-                    df_master["Route"].astype(str).str.strip().str.upper() != "SUM TOTAL"
+                    df_master["Route"].astype(str).str.strip().str.upper()
+                    != "SUM TOTAL"
                 ].copy()
                 df_master["Route_Clean"] = df_master["Route"].apply(clean_str)
             else:
                 df_master["Route_Clean"] = []
 
+            if "Page" not in df_master.columns:
+                df_master["Page"] = ""
+            else:
+                df_master["Page"] = df_master["Page"].apply(clean_page_val)
+
             for col in ["week 1", "week 2", "week 3", "week 4"]:
                 if col not in df_master.columns:
                     df_master[col] = 0.0
-                df_master[col] = pd.to_numeric(df_master[col], errors="coerce").fillna(0.0)
+                df_master[col] = pd.to_numeric(df_master[col], errors="coerce").fillna(
+                    0.0
+                )
 
             if not df_master.empty:
-                df_master = df_master.groupby("Route_Clean", as_index=False).agg({
-                    "Route": "first",
-                    "week 1": "sum",
-                    "week 2": "sum",
-                    "week 3": "sum",
-                    "week 4": "sum",
-                })
+                df_master = df_master.groupby("Route_Clean", as_index=False).agg(
+                    {
+                        "Route": "first",
+                        "Page": "first",
+                        "week 1": "sum",
+                        "week 2": "sum",
+                        "week 3": "sum",
+                        "week 4": "sum",
+                    }
+                )
 
             all_routes = sorted(
                 list(
-                    set(df_master["Route_Clean"] if "Route_Clean" in df_master else [])
-                    .union(set(weekly_totals.keys()))
+                    set(
+                        df_master["Route_Clean"] if "Route_Clean" in df_master else []
+                    ).union(set(weekly_totals.keys()))
                 )
             )
-            master_dict = df_master.set_index("Route_Clean").to_dict("index") if not df_master.empty else {}
+            master_dict = (
+                df_master.set_index("Route_Clean").to_dict("index")
+                if not df_master.empty
+                else {}
+            )
 
             updated_rows = []
             for r in all_routes:
                 row_data = master_dict.get(
                     r,
-                    {"Route": r, "week 1": 0.0, "week 2": 0.0, "week 3": 0.0, "week 4": 0.0},
+                    {
+                        "Route": r,
+                        "Page": "",
+                        "week 1": 0.0,
+                        "week 2": 0.0,
+                        "week 3": 0.0,
+                        "week 4": 0.0,
+                    },
                 )
                 if r in weekly_totals:
                     row_data[selected_week] = weekly_totals[r]
 
-                total_shortages_vol = round(sum([
-                    float(row_data.get(w, 0.0))
-                    for w in ["week 1", "week 2", "week 3", "week 4"]
-                ]), 2)
+                total_shortages_vol = round(
+                    sum(
+                        [
+                            float(row_data.get(w, 0.0))
+                            for w in ["week 1", "week 2", "week 3", "week 4"]
+                        ]
+                    ),
+                    2,
+                )
                 shortage_amt = round(total_shortages_vol * shortage_rate, 2)
                 code = active_route_mapping.get(r, "T00")
+                # Use uploaded page mapping if available, otherwise retain existing master Page
+                page = active_page_mapping.get(r, row_data.get("Page", ""))
 
                 row_data["Route"] = row_data.get("Route", r)
                 row_data["Code"] = code
+                row_data["Page"] = page
                 row_data["Total Shortages Vol"] = total_shortages_vol
                 row_data["Shortage Amount"] = shortage_amt
                 updated_rows.append(row_data)
@@ -321,6 +446,7 @@ if daily_file is not None:
             master_cols = [
                 "Route",
                 "Code",
+                "Page",
                 "week 1",
                 "week 2",
                 "week 3",
@@ -334,12 +460,17 @@ if daily_file is not None:
             total_row = {
                 "Route": "SUM TOTAL",
                 "Code": "",
+                "Page": "",
                 "week 1": round(df_updated_master["week 1"].sum(), 2),
                 "week 2": round(df_updated_master["week 2"].sum(), 2),
                 "week 3": round(df_updated_master["week 3"].sum(), 2),
                 "week 4": round(df_updated_master["week 4"].sum(), 2),
-                "Total Shortages Vol": round(df_updated_master["Total Shortages Vol"].sum(), 2),
-                "Shortage Amount": round(df_updated_master["Shortage Amount"].sum(), 2),
+                "Total Shortages Vol": round(
+                    df_updated_master["Total Shortages Vol"].sum(), 2
+                ),
+                "Shortage Amount": round(
+                    df_updated_master["Shortage Amount"].sum(), 2
+                ),
             }
             df_final_master = pd.concat(
                 [df_updated_master, pd.DataFrame([total_row])],
@@ -352,13 +483,21 @@ if daily_file is not None:
 
             # Executive Summary Metrics
             m1, m2 = st.columns(2)
-            m1.metric("Total Shortages Volume", f"{df_updated_master['Total Shortages Vol'].sum():,.1f}")
-            m2.metric("Total Shortages Amount", f"KSh {df_updated_master['Shortage Amount'].sum():,.2f}")
+            m1.metric(
+                "Total Shortages Volume",
+                f"{df_updated_master['Total Shortages Vol'].sum():,.1f}",
+            )
+            m2.metric(
+                "Total Shortages Amount",
+                f"KSh {df_updated_master['Shortage Amount'].sum():,.2f}",
+            )
 
-            tab1, tab2 = st.tabs([
-                "📊 Cumulative Monthly Summary",
-                f"📅 {selected_week.capitalize()} Daily Breakdown",
-            ])
+            tab1, tab2 = st.tabs(
+                [
+                    "📊 Cumulative Monthly Summary",
+                    f"📅 {selected_week.capitalize()} Daily Breakdown",
+                ]
+            )
             with tab1:
                 st.dataframe(df_final_master, use_container_width=True)
             with tab2:
@@ -367,8 +506,12 @@ if daily_file is not None:
             # 5. Write to Excel Output Safely
             output = io.BytesIO()
             with pd.ExcelWriter(output, engine="openpyxl") as writer:
-                df_final_master.to_excel(writer, sheet_name="Monthly Summary", index=False)
-                df_daily_grid_final.to_excel(writer, sheet_name=daily_sheet_name, index=False)
+                df_final_master.to_excel(
+                    writer, sheet_name="Monthly Summary", index=False
+                )
+                df_daily_grid_final.to_excel(
+                    writer, sheet_name=daily_sheet_name, index=False
+                )
 
                 for s_name, s_df in existing_sheets.items():
                     if s_name not in ["Monthly Summary", daily_sheet_name]:
